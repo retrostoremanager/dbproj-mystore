@@ -177,5 +177,8 @@
 --     (SalesRepository has always referenced these; checkout has always 500'd).
 \i 072_add_sale_promotion_application_columns.sql
 
+-- 39. Add the cross-tenant store_sale_price_aggregate table and game_inventory.gamedb_game_id.
+\i 073_create_store_sale_price_aggregate.sql
+
 -- Deployment complete
 SELECT 'Database schema and functions created successfully!' AS status;
