@@ -14,6 +14,7 @@ This directory contains PostgreSQL database migration scripts for the MyStore ap
 - `007_create_sale_item_table.sql` - Creates the sale_item table
 - `010_create_company_functions.sql` - Creates company-related functions
 - `033_add_inventory_item_location_id.sql` - Adds location_id to inventory_item for multi-location (EPIC-1-001)
+- `073_create_store_sale_price_aggregate.sql` - Creates the cross-tenant store_sale_price_aggregate table and adds game_inventory.gamedb_game_id
 
 ## Deployment
 
@@ -61,6 +62,8 @@ psql "host=$SERVER port=5432 dbname=$DATABASE user=$USERNAME sslmode=require" -f
 ## Multi-Tenancy
 
 All tables (except `game` which is shared catalog) include a `company_id` column for multi-tenant support. The original SQL Server schema will need to be updated to match this pattern.
+
+`store_sale_price_aggregate` is a deliberate exception with no `company_id`: it holds only cross-tenant aggregate price statistics keyed by GameDB game, so it is not tenant-scoped or RLS-protected.
 
 ## Notes
 

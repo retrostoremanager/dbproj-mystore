@@ -13,6 +13,7 @@
 \i 015_create_payment_method_table.sql
 \i 016_add_company_stripe_customer_id.sql
 \i 020_create_subscription_table.sql
+\i 068_create_subscription_addon_table.sql
 
 -- 2. Migrate existing data/schema
 \i 011_migrate_company_to_timestamptz.sql
@@ -101,6 +102,16 @@
 -- 26. Align consignment schema with acceptance criteria (status values, company_id index, FK ON DELETE)
 \i 057_align_consignment_schema.sql
 
+-- 26b. Align consignment schema with issue #357 acceptance criteria
+--      (status default 'active', updated_at NOT NULL, NO ACTION FKs, renamed indexes)
+\i 063_align_consignment_constraints.sql
+
+-- 26c. Consignment schema retry (issue #373): assert the full ConsignmentItems
+--      and ConsignmentPayouts schema (columns, NOT NULLs, defaults, CHECKs,
+--      FKs with CASCADE on payouts, and required indexes) idempotently so the
+--      migration applies cleanly on both fresh and existing databases.
+\i 066_consignment_schema_retry.sql
+
 -- 27. Trade-in tables (TradeIns and TradeInItems)
 \i 048_create_trade_in_tables.sql
 
@@ -116,6 +127,27 @@
 -- 31. Align promotion schema with acceptance criteria (dedicated company_id index)
 \i 060_align_promotion_schema.sql
 
+-- 31b. Promotion schema retry: re-assert table, columns, NOT NULLs, FKs, CHECKs, and both
+--      required indexes idempotently so the migration applies cleanly on clean and existing DBs.
+\i 064_align_promotion_schema_retry.sql
+
+-- 31c. Migrations never added to this deploy-all script (discovered 2026-11-21 while
+--      adding tests/schema_tests.sql: the real deploy workflow auto-discovers every
+--      numbered file instead of using this script, so these silently drifted out of sync
+--      and a fresh bootstrap from this file alone was missing sale_item.subtotal, tax
+--      settings, the entire loyalty feature, company_address2, and payment_method.brand).
+--      Ordered to satisfy real dependencies: 053 needs 031's role/permission tables; 067
+--      supersedes 055/060/064 above and must run after them; both 052 and 067 must run
+--      before 061 below, which already assumes loyalty_transaction/loyalty_settings/
+--      promotion exist when it builds its tenant_tables RLS list.
+\i 047_add_sale_item_subtotal.sql
+\i 051_add_tax_settings.sql
+\i 052_create_loyalty_tables.sql
+\i 053_seed_loyalty_permissions.sql
+\i 054_add_company_address2.sql
+\i 059_add_brand_to_payment_method.sql
+\i 067_promotion_schema_retry.sql
+
 -- 32. Enable Row-Level Security on tenant tables (database-level multi-tenant backstop).
 --     ORDER-CRITICAL: only deploy once the app sets app.current_company_id on its connections
 --     (fn-mystore TenantConnection). Runs LAST so every tenant table already exists. See the
@@ -126,6 +158,27 @@
 --     The app's connection string must be switched to this role; sqladmin (BYPASSRLS) keeps
 --     working until then. Password is set out-of-band (secret), not in this migration.
 \i 062_create_app_user_role.sql
+
+-- 34. Add company_country column and update company profile functions (issue #380)
+\i 065_add_company_country.sql
+
+-- 35. Backfill Owner user/user_role rows missing since 031 for companies registered after it.
+\i 069_backfill_missing_owner_users.sql
+
+-- 36. Make game_inventory.name/category nullable (app never populates them post-034).
+\i 070_make_game_inventory_name_category_nullable.sql
+
+-- 37. Add location.timezone and republish location_create/location_update/
+--     location_get_by_company_id to accept/return it (finishes commit 184571f, which
+--     shipped the app side without this migration).
+\i 071_add_location_timezone.sql
+
+-- 38. Add sale.discount_total, sale_item promotion columns, and the sale_promotion table
+--     (SalesRepository has always referenced these; checkout has always 500'd).
+\i 072_add_sale_promotion_application_columns.sql
+
+-- 39. Add the cross-tenant store_sale_price_aggregate table and game_inventory.gamedb_game_id.
+\i 073_create_store_sale_price_aggregate.sql
 
 -- Deployment complete
 SELECT 'Database schema and functions created successfully!' AS status;
