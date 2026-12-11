@@ -344,4 +344,163 @@ BEGIN
     DELETE FROM company WHERE id = v_company_id;
 END $$;
 
+-- ===== store_sale_price_aggregate / game_inventory.gamedb_game_id (073) =====
+-- Cross-tenant aggregate table: must carry no tenant/identity column and no FK, so nothing
+-- in it can be traced back to a company, store, customer, user or sale.
+
+DO $$
+DECLARE
+    c text;
+BEGIN
+    FOREACH c IN ARRAY ARRAY['id', 'gamedb_game_id', 'bucket_code', 'window_days', 'median_cents',
+                              'p25_cents', 'p75_cents', 'sample_size', 'distinct_store_count', 'computed_at']
+    LOOP
+        PERFORM pg_temp.assert(
+            EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'store_sale_price_aggregate' AND column_name = c),
+            format('store_sale_price_aggregate.%s should exist', c));
+    END LOOP;
+
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_name = 'store_sale_price_aggregate') = 10,
+        'store_sale_price_aggregate should have exactly ten columns');
+
+    FOREACH c IN ARRAY ARRAY['company_id', 'location_id', 'store_id', 'customer_id', 'user_id',
+                              'employee_id', 'sale_id']
+    LOOP
+        PERFORM pg_temp.assert(
+            NOT EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'store_sale_price_aggregate' AND column_name = c),
+            format('store_sale_price_aggregate must not have a %s column', c));
+    END LOOP;
+
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM information_schema.table_constraints
+         WHERE table_name = 'store_sale_price_aggregate' AND constraint_type = 'FOREIGN KEY') = 0,
+        'store_sale_price_aggregate must have no foreign keys');
+
+    PERFORM pg_temp.assert(
+        NOT (SELECT relrowsecurity FROM pg_class WHERE relname = 'store_sale_price_aggregate'),
+        'store_sale_price_aggregate must not have row level security enabled');
+END $$;
+
+-- Bucket codes, unique key and price ordering.
+DO $$
+DECLARE
+    b text;
+BEGIN
+    FOREACH b IN ARRAY ARRAY['cart_disc_only', 'cart_disc_and_manual', 'cart_disc_and_case',
+                              'complete', 'case_only', 'manual_only']
+    LOOP
+        INSERT INTO store_sale_price_aggregate (gamedb_game_id, bucket_code, window_days, median_cents,
+                                                p25_cents, p75_cents, sample_size, distinct_store_count, computed_at)
+        VALUES (-73001, b, 90, 2500, 2000, 3000, 12, 4, NOW());
+    END LOOP;
+
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM store_sale_price_aggregate WHERE gamedb_game_id = -73001) = 6,
+        'all six bucket codes should insert');
+
+    BEGIN
+        INSERT INTO store_sale_price_aggregate (gamedb_game_id, bucket_code, window_days, median_cents,
+                                                p25_cents, p75_cents, sample_size, distinct_store_count, computed_at)
+        VALUES (-73001, 'loose', 90, 2500, 2000, 3000, 12, 4, NOW());
+        RAISE EXCEPTION 'ASSERTION FAILED: an unknown bucket_code should have been rejected';
+    EXCEPTION
+        WHEN check_violation THEN NULL; -- expected
+    END;
+
+    BEGIN
+        INSERT INTO store_sale_price_aggregate (gamedb_game_id, bucket_code, window_days, median_cents,
+                                                p25_cents, p75_cents, sample_size, distinct_store_count, computed_at)
+        VALUES (-73001, 'complete', 90, 2600, 2100, 3100, 15, 5, NOW());
+        RAISE EXCEPTION 'ASSERTION FAILED: a duplicate (gamedb_game_id, bucket_code, window_days) should have been rejected';
+    EXCEPTION
+        WHEN unique_violation THEN NULL; -- expected
+    END;
+
+    -- Same game + bucket with a different window is a separate row.
+    INSERT INTO store_sale_price_aggregate (gamedb_game_id, bucket_code, window_days, median_cents,
+                                            p25_cents, p75_cents, sample_size, distinct_store_count, computed_at)
+    VALUES (-73001, 'complete', 365, 2600, 2100, 3100, 15, 5, NOW());
+
+    BEGIN
+        INSERT INTO store_sale_price_aggregate (gamedb_game_id, bucket_code, window_days, median_cents,
+                                                p25_cents, p75_cents, sample_size, distinct_store_count, computed_at)
+        VALUES (-73002, 'complete', 90, 2500, 2600, 3000, 12, 4, NOW());
+        RAISE EXCEPTION 'ASSERTION FAILED: p25_cents > median_cents should have been rejected';
+    EXCEPTION
+        WHEN check_violation THEN NULL; -- expected
+    END;
+
+    DELETE FROM store_sale_price_aggregate WHERE gamedb_game_id IN (-73001, -73002);
+END $$;
+
+-- game_inventory.gamedb_game_id: nullable integer, indexed, settable or left NULL.
+DO $$
+DECLARE
+    v_company_id int;
+    v_location_id int;
+BEGIN
+    PERFORM pg_temp.assert(
+        EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'game_inventory' AND column_name = 'gamedb_game_id'
+                  AND data_type = 'integer' AND is_nullable = 'YES'),
+        'game_inventory.gamedb_game_id should be a nullable integer');
+    PERFORM pg_temp.assert(
+        EXISTS (SELECT 1 FROM pg_indexes
+                WHERE tablename = 'game_inventory' AND indexname = 'ix_game_inventory_gamedb_game_id'),
+        'ix_game_inventory_gamedb_game_id should exist');
+
+    v_company_id := pg_temp.create_test_company('gamedb-id-test', 'gamedb-id-test@example.com');
+
+    INSERT INTO location (company_id, name, is_primary, created_date)
+    VALUES (v_company_id, 'Test Location', true, NOW())
+    RETURNING id INTO v_location_id;
+
+    INSERT INTO game_inventory (company_id, location_id, quantity, sell_price, buy_price, condition, added_date, gamedb_game_id)
+    VALUES (v_company_id, v_location_id, 1, 9.99, 4.00, 'Good', NOW(), 12345);
+    INSERT INTO game_inventory (company_id, location_id, quantity, sell_price, buy_price, condition, added_date)
+    VALUES (v_company_id, v_location_id, 1, 9.99, 4.00, 'Good', NOW());
+
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM game_inventory WHERE company_id = v_company_id AND gamedb_game_id = 12345) = 1
+        AND (SELECT COUNT(*) FROM game_inventory WHERE company_id = v_company_id AND gamedb_game_id IS NULL) = 1,
+        'game_inventory rows should insert with gamedb_game_id set and with it NULL');
+
+    DELETE FROM game_inventory WHERE company_id = v_company_id;
+    DELETE FROM company WHERE id = v_company_id;
+END $$;
+
+-- Idempotency: re-running 073 must not error or add objects.
+CREATE TEMP TABLE migration_073_counts AS
+SELECT (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'store_sale_price_aggregate') AS aggregate_columns,
+       (SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_name = 'store_sale_price_aggregate') AS aggregate_constraints,
+       (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'game_inventory') AS inventory_columns,
+       (SELECT COUNT(*) FROM pg_indexes WHERE tablename IN ('store_sale_price_aggregate', 'game_inventory')) AS indexes;
+
+\i 073_create_store_sale_price_aggregate.sql
+
+DO $$
+DECLARE
+    v migration_073_counts%ROWTYPE;
+BEGIN
+    SELECT * INTO v FROM migration_073_counts;
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'store_sale_price_aggregate') = v.aggregate_columns,
+        're-running 073 should not change store_sale_price_aggregate columns');
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_name = 'store_sale_price_aggregate') = v.aggregate_constraints,
+        're-running 073 should not change store_sale_price_aggregate constraints');
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'game_inventory') = v.inventory_columns,
+        're-running 073 should not change game_inventory columns');
+    PERFORM pg_temp.assert(
+        (SELECT COUNT(*) FROM pg_indexes WHERE tablename IN ('store_sale_price_aggregate', 'game_inventory')) = v.indexes,
+        're-running 073 should not add indexes');
+END $$;
+
+DROP TABLE migration_073_counts;
+
 SELECT 'All mystore schema tests passed.' AS result;
